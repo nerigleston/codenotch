@@ -93,10 +93,6 @@ jobs:
           Codenotch ${VERSION} with the Venice provider, ad-hoc signed.
           ${MARK}
           NOTES
-          # The tag points at a commit of this fork that exists only for this
-          # release; a plain tag on the default branch would not carry the build.
-          SHA=$(git rev-parse HEAD)
-          git push --force origin "HEAD:refs/tags/${TAG}-src" 2>/dev/null || true
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release view "$TAG" --json assets -q '.assets[].name' \
               | while read -r a; do gh release delete-asset "$TAG" "$a" --yes; done
