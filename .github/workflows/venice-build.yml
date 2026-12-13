@@ -1,0 +1,108 @@
+name: Codenotch + Venice
+
+# Builds vinzdg/codenotch with the Venice provider on top, every day, whenever
+# either side changed. Lives on this fork's default branch (`mine`) because
+# scheduled workflows only run from there; the code it builds is
+# `feat/venice-provider`, rebased onto upstream/main inside the runner.
+on:
+  schedule:
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build even if nothing changed"
+        type: boolean
+        default: false
+
+concurrency:
+  group: venice-build
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: feat/venice-provider
+          fetch-depth: 0
+
+      - name: Fetch upstream and decide
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/vinzdg/codenotch.git
+          git fetch --quiet upstream main --tags
+          UP=$(git rev-parse upstream/main)
+          VEN=$(git rev-parse HEAD)
+          MARK="upstream=$UP venice=$VEN"
+          echo "mark=$MARK" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" != "true" ] && gh release view venice-latest --json body -q .body 2>/dev/null | grep -qF "$MARK"; then
+            echo "Nothing new since the last build."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # A commit upstream already absorbed (the PR was merged) drops out here.
+      - name: Put Venice on top of upstream
+        if: steps.plan.outputs.skip == 'false'
+        run: |
+          git config user.name "venice-build"
+          git config user.email "venice-build@users.noreply.github.com"
+          git rebase --empty=drop upstream/main || {
+            echo "::error::feat/venice-provider no longer applies on upstream/main. Rebase it by hand."
+            exit 1
+          }
+
+      - name: Show toolchain
+        if: steps.plan.outputs.skip == 'false'
+        run: |
+          xcodebuild -version
+          xcrun --show-sdk-version
+
+      - name: Install tools
+        if: steps.plan.outputs.skip == 'false'
+        run: brew install xcodegen create-dmg
+
+      - name: Unit tests
+        if: steps.plan.outputs.skip == 'false'
+        run: make test-ci
+
+      - name: Build the disk image
+        if: steps.plan.outputs.skip == 'false'
+        run: make dmg-ci
+
+      - name: Publish the release
+        if: steps.plan.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARK: ${{ steps.plan.outputs.mark }}
+        run: |
+          set -euo pipefail
+          TAG=venice-latest
+          DMG=$(ls build/ci/*.dmg)
+          VERSION=$(awk -F'"' '/MARKETING_VERSION:/ {print $2}' project.yml)
+          cat > notes.md <<NOTES
+          Codenotch ${VERSION} with the Venice provider, ad-hoc signed.
+          ${MARK}
+          NOTES
+          # The tag points at a commit of this fork that exists only for this
+          # release; a plain tag on the default branch would not carry the build.
+          SHA=$(git rev-parse HEAD)
+          git push --force origin "HEAD:refs/tags/${TAG}-src" 2>/dev/null || true
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release view "$TAG" --json assets -q '.assets[].name' \
+              | while read -r a; do gh release delete-asset "$TAG" "$a" --yes; done
+            gh release edit "$TAG" --prerelease --title "Codenotch ${VERSION} + Venice" --notes-file notes.md >/dev/null
+            gh release upload "$TAG" "$DMG"
+          else
+            gh release create "$TAG" "$DMG" --prerelease --target "${GITHUB_SHA}" \
+              --title "Codenotch ${VERSION} + Venice" --notes-file notes.md
+          fi
