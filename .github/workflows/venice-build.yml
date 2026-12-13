@@ -43,7 +43,7 @@ jobs:
           VEN=$(git rev-parse HEAD)
           MARK="upstream=$UP venice=$VEN"
           echo "mark=$MARK" >> "$GITHUB_OUTPUT"
-          if [ "$FORCE" != "true" ] && gh release view venice-latest --json body -q .body 2>/dev/null | grep -qF "$MARK"; then
+          if [ "$FORCE" != "true" ] && gh release view venice-latest --repo "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null | grep -qF "$MARK"; then
             echo "Nothing new since the last build."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
@@ -93,12 +93,12 @@ jobs:
           Codenotch ${VERSION} with the Venice provider, ad-hoc signed.
           ${MARK}
           NOTES
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release view "$TAG" --json assets -q '.assets[].name' \
-              | while read -r a; do gh release delete-asset "$TAG" "$a" --yes; done
-            gh release edit "$TAG" --prerelease --title "Codenotch ${VERSION} + Venice" --notes-file notes.md >/dev/null
-            gh release upload "$TAG" "$DMG"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' \
+              | while read -r a; do gh release delete-asset "$TAG" --repo "$GITHUB_REPOSITORY" "$a" --yes; done
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --title "Codenotch ${VERSION} + Venice" --notes-file notes.md >/dev/null
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$DMG"
           else
-            gh release create "$TAG" "$DMG" --prerelease --target "${GITHUB_SHA}" \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "$DMG" --prerelease --target "${GITHUB_SHA}" \
               --title "Codenotch ${VERSION} + Venice" --notes-file notes.md
           fi
