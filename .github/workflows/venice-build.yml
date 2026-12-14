@@ -1,9 +1,8 @@
-name: Codenotch + Venice
+name: Codenotch build
 
-# Builds vinzdg/codenotch with the Venice provider on top, every day, whenever
-# either side changed. Lives on this fork's default branch (`mine`) because
-# scheduled workflows only run from there; the code it builds is
-# `feat/venice-provider`, rebased onto upstream/main inside the runner.
+# Builds vinzdg/codenotch main with the open PRs listed in patches.txt on top,
+# every day, whenever either side changed. Lives on this fork's default branch
+# (`mine`) because scheduled workflows only run from there.
 on:
   schedule:
     - cron: "0 9 * * *"
@@ -15,7 +14,7 @@ on:
         default: false
 
 concurrency:
-  group: venice-build
+  group: codenotch-build
   cancel-in-progress: false
 
 permissions:
@@ -27,39 +26,53 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: feat/venice-provider
+          repository: vinzdg/codenotch
+          ref: main
           fetch-depth: 0
 
-      - name: Fetch upstream and decide
+      - uses: actions/checkout@v7
+        with:
+          path: _cfg
+
+      - name: Decide what to build
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
-          git remote add upstream https://github.com/vinzdg/codenotch.git
-          git fetch --quiet upstream main --tags
-          UP=$(git rev-parse upstream/main)
-          VEN=$(git rev-parse HEAD)
-          MARK="upstream=$UP venice=$VEN"
+          UP=$(git rev-parse HEAD)
+          MARK="upstream=$UP"
+          : > /tmp/prs
+          for N in $(grep -E '^[0-9]+' _cfg/patches.txt | awk '{print $1}'); do
+            STATE=$(gh pr view "$N" --repo vinzdg/codenotch --json state -q .state)
+            if [ "$STATE" != "OPEN" ]; then echo "PR #$N is $STATE, skipped."; continue; fi
+            git fetch --quiet origin "pull/$N/head:pr-$N"
+            echo "$N" >> /tmp/prs
+            MARK="$MARK pr$N=$(git rev-parse pr-$N)"
+          done
           echo "mark=$MARK" >> "$GITHUB_OUTPUT"
-          if [ "$FORCE" != "true" ] && gh release view venice-latest --repo "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null | grep -qF "$MARK"; then
+          if [ "$FORCE" != "true" ] && gh release view codenotch-latest --repo "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null | grep -qF "$MARK"; then
             echo "Nothing new since the last build."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # A commit upstream already absorbed (the PR was merged) drops out here.
-      - name: Put Venice on top of upstream
+      - name: Apply the listed PRs
         if: steps.plan.outputs.skip == 'false'
         run: |
-          git config user.name "venice-build"
-          git config user.email "venice-build@users.noreply.github.com"
-          git rebase --empty=drop upstream/main || {
-            echo "::error::feat/venice-provider no longer applies on upstream/main. Rebase it by hand."
-            exit 1
-          }
+          set -euo pipefail
+          git config user.name "codenotch-build"
+          git config user.email "codenotch-build@users.noreply.github.com"
+          for N in $(cat /tmp/prs); do
+            BASE=$(git merge-base HEAD "pr-$N")
+            git cherry-pick --allow-empty --keep-redundant-commits "$BASE..pr-$N" || {
+              echo "::error::PR #$N no longer applies on main. Remove it from patches.txt or wait for a rebase."
+              exit 1
+            }
+            echo "Applied PR #$N"
+          done
 
       - name: Show toolchain
         if: steps.plan.outputs.skip == 'false'
@@ -86,19 +99,20 @@ jobs:
           MARK: ${{ steps.plan.outputs.mark }}
         run: |
           set -euo pipefail
-          TAG=venice-latest
+          TAG=codenotch-latest
           DMG=$(ls build/ci/*.dmg)
           VERSION=$(awk -F'"' '/MARKETING_VERSION:/ {print $2}' project.yml)
+          PRS=$(tr '\n' ' ' < /tmp/prs)
           cat > notes.md <<NOTES
-          Codenotch ${VERSION} with the Venice provider, ad-hoc signed.
+          Codenotch ${VERSION} from vinzdg/codenotch main, ad-hoc signed. Extra PRs applied: ${PRS:-none}
           ${MARK}
           NOTES
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' \
               | while read -r a; do gh release delete-asset "$TAG" --repo "$GITHUB_REPOSITORY" "$a" --yes; done
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --title "Codenotch ${VERSION} + Venice" --notes-file notes.md >/dev/null
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --title "Codenotch ${VERSION} (local build)" --notes-file notes.md >/dev/null
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$DMG"
           else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "$DMG" --prerelease --target "${GITHUB_SHA}" \
-              --title "Codenotch ${VERSION} + Venice" --notes-file notes.md
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "$DMG" --prerelease --target mine \
+              --title "Codenotch ${VERSION} (local build)" --notes-file notes.md
           fi
